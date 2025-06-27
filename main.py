@@ -1,631 +1,620 @@
-import os
+"""Refactored main application with dependency injection and modern architecture."""
+
+from __future__ import annotations
+
+import logging
 import pathlib
-import tempfile
-from abc import ABC, abstractmethod
-from dataclasses import dataclass
-from enum import Enum
-from typing import Any, Callable, Dict, List, Optional
+from typing import final
 
 import flet as ft
 
-from src.config import get_api_key, get_prompt, load_config, set_api_key, set_prompt
-from src.subtiltes_translator.gemini import translate_subtitle
+from src.core.types import (
+    SupportedLanguage,
+    TranslationEngine,
+    TranslationProgress,
+    TranslationRequest,
+)
+from src.services.config import ConfigurationService
+from src.services.file_service import FileService
+from src.services.translation import TranslationServiceCoordinator
+from src.services.validation import ValidationService
+from src.ui.components.notification import FletNotificationService
+from src.ui.pages.settings import SettingsPage
+from src.ui.styles import UIStyleConfig
+from src.utils.paths import PathUtils
 
 
-class SupportedLanguage(Enum):
-    """Supported subtitle languages."""
-
-    ENGLISH = "英语"
-    JAPANESE = "日语"
-    KOREAN = "韩语"
-    FRENCH = "法语"
-    GERMAN = "德语"
-    SPANISH = "西班牙语"
-
-
-class TranslationEngine(Enum):
-    """Supported translation engines."""
-
-    OPENAI = "OpenAI"
-    CLAUDE = "Claude"
-    GEMINI = "Google Gemini"
-
-
-@dataclass
-class TranslationRequest:
-    """Data class for translation requests."""
-
-    engine: str
-    subtitle_file: str
-    output_directory: str
-    source_language: str
-    target_language: str = "中文"
-    prompt: Optional[str] = None
-
-
-class PathUtils:
-    """Utility class for path operations."""
-
-    @staticmethod
-    def to_relative_path(path: str) -> str:
-        """Convert absolute path to relative path from home directory."""
-        home_dir = os.path.expanduser("~")
-
-        if os.name == "posix" and path.startswith("/Volumes/"):
-            path = "/" + "/".join(path.split("/")[3:])
-
-        relative_path = os.path.relpath(path, home_dir)
-
-        if relative_path.startswith("..") or os.name == "nt":
-            return path
-        else:
-            return os.path.join("~", relative_path)
-
-
-class UIStyleConfig:
-    """Centralized UI styling configuration."""
-
-    BUTTON_RADIUS = 10
-    CONTAINER_RADIUS = 10
-    COMPONENT_WIDTH = 600
-    DROPDOWN_WIDTH = 300
-    BUTTON_WIDTH = 150
-    SPACING_SMALL = 20
-    SPACING_MEDIUM = 30
-    PADDING = 30
-
-    @staticmethod
-    def button_style() -> ft.ButtonStyle:
-        """Standard button style."""
-        return ft.ButtonStyle(
-            shape=ft.RoundedRectangleBorder(radius=UIStyleConfig.BUTTON_RADIUS)
-        )
-
-    @staticmethod
-    def container_style() -> Dict[str, Any]:
-        """Standard container style."""
-        return {
-            "border_radius": UIStyleConfig.CONTAINER_RADIUS,
-            "bgcolor": ft.colors.SURFACE_VARIANT,
-            "padding": UIStyleConfig.SPACING_SMALL,
-        }
-
-
-class NotificationManager:
-    """Manages notifications and snackbars."""
-
-    def __init__(self, page: ft.Page):
-        self.page = page
-
-    def show_error(
-        self,
-        message: str,
-        action_text: Optional[str] = None,
-        on_action: Optional[Callable] = None,
-    ) -> None:
-        """Show error notification."""
-        snack_bar = ft.SnackBar(
-            content=ft.Text(message), action=action_text if action_text else None
-        )
-        if on_action:
-            snack_bar.on_action = on_action
-
-        self.page.snack_bar = snack_bar
-        self.page.snack_bar.open = True
-        self.page.update()
-
-    def show_success(self, message: str) -> None:
-        """Show success notification."""
-        snack_bar = ft.SnackBar(content=ft.Text(message))
-        self.page.overlay.append(snack_bar)
-        snack_bar.open = True
-        self.page.update()
-
-
-class ValidationService:
-    """Service for validating user inputs."""
-
-    @staticmethod
-    def validate_translation_request(request: TranslationRequest) -> List[str]:
-        """Validate translation request and return list of errors."""
-        errors = []
-
-        if not request.engine:
-            errors.append("请先选择翻译引擎")
-
-        if not request.subtitle_file or request.subtitle_file == "未选择文件":
-            errors.append("请先选择字幕文件")
-
-        if not request.output_directory or request.output_directory == "未选择目录":
-            errors.append("请先选择输出目录")
-
-        if not request.source_language:
-            errors.append("请先选择字幕语言")
-
-        return errors
-
-
-class TranslationService:
-    """Service for handling translation operations."""
-
-    def __init__(self, tmp_dir: str):
-        self.tmp_dir = tmp_dir
-
-    def translate(
-        self,
-        request: TranslationRequest,
-        progress_callback: Optional[Callable[[int, int], None]] = None,
-    ) -> None:
-        """Execute translation based on engine type."""
-        if request.engine == TranslationEngine.GEMINI.value:
-            self._translate_with_gemini(request, progress_callback)
-        else:
-            raise NotImplementedError(
-                f"Translation engine {request.engine} not implemented"
-            )
-
-    def _translate_with_gemini(
-        self,
-        request: TranslationRequest,
-        progress_callback: Optional[Callable[[int, int], None]] = None,
-    ) -> None:
-        """Translate using Google Gemini."""
-        api_key = get_api_key("gemini")
-        if not api_key:
-            raise ValueError("Gemini API key not configured")
-
-        translate_subtitle(
-            prompt=request.prompt or get_prompt(),
-            subtitle_file=request.subtitle_file,
-            target_language=request.target_language,
-            from_language=request.source_language,
-            target_dir=request.output_directory,
-            api_key=api_key,
-            tmp_dir=self.tmp_dir,
-            progress_callback=progress_callback,
-        )
-
-
-class EngineManager:
-    """Manages available translation engines based on API keys."""
-
-    @staticmethod
-    def get_available_engines() -> List[str]:
-        """Get list of available engines based on configured API keys."""
-        engines = []
-
-        if get_api_key("openai"):
-            engines.append(TranslationEngine.OPENAI.value)
-        if get_api_key("claude"):
-            engines.append(TranslationEngine.CLAUDE.value)
-        if get_api_key("gemini"):
-            engines.append(TranslationEngine.GEMINI.value)
-
-        return engines
-
-    @staticmethod
-    def get_default_engine() -> Optional[str]:
-        """Get the first available engine as default."""
-        engines = EngineManager.get_available_engines()
-        return engines[0] if engines else None
-
-
-def main(page: ft.Page):
-    """Main application entry point."""
-    SubtitleTranslatorApp(page)
-
-
+@final
 class SubtitleTranslatorApp:
-    """Main application class following Single Responsibility Principle."""
+    """Main application class with dependency injection and separation of concerns."""
 
-    def __init__(self, page: ft.Page):
+    def __init__(self, page: ft.Page) -> None:
+        """Initialize application with dependency injection."""
         self.page = page
-        self.config = load_config()
-        self.tmp_dir = tempfile.mkdtemp()
-        self.notification_manager = NotificationManager(page)
-        self.translation_service = TranslationService(self.tmp_dir)
-        self.validation_service = ValidationService()
 
-        # UI Components
-        self.engine_dropdown: Optional[ft.Dropdown] = None
-        self.language_dropdown: Optional[ft.Dropdown] = None
-        self.prompt_input: Optional[ft.TextField] = None
-        self.subtitle_text: Optional[ft.Text] = None
-        self.output_text: Optional[ft.Text] = None
-        self.progress_bar: Optional[ft.ProgressBar] = None
-        self.translate_button: Optional[ft.ElevatedButton] = None
-        self.reset_button: Optional[ft.ElevatedButton] = None
-        self.settings_button: Optional[ft.IconButton] = None
+        # Setup logging
+        self.logger = logging.getLogger(self.__class__.__name__)
 
+        # Initialize services (dependency injection)
+        self._init_services()
+
+        # UI state
+        self._ui_components: dict[str, ft.Control] = {}
+        self._selected_subtitle_file: pathlib.Path | None = None
+        self._selected_output_dir: pathlib.Path | None = None
+
+        # Setup application
         self._setup_page()
         self._initialize_ui()
 
-    def _setup_page(self) -> None:
-        """Configure page settings."""
-        self.page.title = "字幕翻译软件"
-        self.page.window.width = UIStyleConfig.COMPONENT_WIDTH
-        self.page.window.height = 650
-        self.page.padding = UIStyleConfig.PADDING
-        self.page.theme_mode = ft.ThemeMode.SYSTEM
-        self.page.theme = ft.Theme(color_scheme_seed="blue")
-
-    def _initialize_ui(self) -> None:
-        """Initialize the user interface."""
-        self._create_ui_components()
-        self._setup_file_pickers()
-        self._build_main_layout()
-
-        # Check if configuration is needed
+        # Check for initial setup requirements
         if self._needs_initial_setup():
             self._show_settings_page()
 
-    def _needs_initial_setup(self) -> bool:
-        """Check if initial setup is required."""
-        return not any(
-            [
-                self.config["openai_key"],
-                self.config["claude_key"],
-                self.config["gemini_key"],
-            ]
+    def _init_services(self) -> None:
+        """Initialize all services with proper dependency injection."""
+        # Core services
+        self.config_service = ConfigurationService()
+        self.file_service = FileService(self.logger)
+        self.notification_service = FletNotificationService(self.page)
+        self.validation_service = ValidationService()
+
+        # Translation coordinator
+        self.translation_service = TranslationServiceCoordinator(
+            config_service=self.config_service,
+            file_service=self.file_service,
+            notification_service=self.notification_service,
+            validation_service=self.validation_service,
+            logger=self.logger,
         )
+
+    def _setup_page(self) -> None:
+        """Configure page settings with modern theme."""
+        self.page.title = "字幕翻译软件"
+        self.page.window.width = UIStyleConfig.COMPONENT_WIDTH + 70  # Comfortable padding
+        self.page.window.height = UIStyleConfig.WINDOW_HEIGHT
+        self.page.window.min_width = UIStyleConfig.MIN_WINDOW_WIDTH
+        self.page.padding = UIStyleConfig.get_padding("medium")  # Reduced from large
+        self.page.theme_mode = ft.ThemeMode.SYSTEM
+        self.page.theme = UIStyleConfig.create_theme("blue")
+        self.page.scroll = ft.ScrollMode.AUTO
+
+    def _initialize_ui(self) -> None:
+        """Initialize the user interface with proper component separation."""
+        self._create_ui_components()
+        self._setup_file_pickers()
+        self._build_main_layout()
+        self._add_file_pickers_to_overlay()
+        self._refresh_engine_dropdown()
 
     def _create_ui_components(self) -> None:
-        """Create all UI components."""
-        self._create_dropdowns()
-        self._create_input_fields()
-        self._create_buttons()
-        self._create_progress_bar()
-        self._create_text_displays()
+        """Create all UI components with proper styling."""
+        # Title
+        self._ui_components["title"] = ft.Text(
+            "字幕翻译软件",
+            style=ft.TextThemeStyle.HEADLINE_LARGE,
+            weight=ft.FontWeight.BOLD,
+        )
 
-    def _create_dropdowns(self) -> None:
-        """Create dropdown components."""
-        self.engine_dropdown = ft.Dropdown(
+        # Engine selection
+        dropdown_style = UIStyleConfig.get_dropdown_style()
+        self._ui_components["engine_dropdown"] = ft.Dropdown(
             label="选择翻译引擎",
             options=[],
-            width=UIStyleConfig.DROPDOWN_WIDTH,
-            border_radius=UIStyleConfig.BUTTON_RADIUS,
             on_change=self._on_engine_change,
+            border_radius=dropdown_style["border_radius"],
+            width=dropdown_style["width"],
+            expand=True,  # Make dropdown responsive
         )
 
-        self.language_dropdown = ft.Dropdown(
-            label="选择字幕语言",
-            options=[ft.dropdown.Option(lang.value) for lang in SupportedLanguage],
-            width=UIStyleConfig.DROPDOWN_WIDTH,
-            border_radius=UIStyleConfig.BUTTON_RADIUS,
+        # Settings button
+        self._ui_components["settings_button"] = ft.IconButton(
+            icon=ft.Icons.SETTINGS,
+            tooltip="设置",
+            on_click=self._on_open_settings,
+        )
+
+        # Language selection
+        self._ui_components["language_dropdown"] = ft.Dropdown(
+            label="选择源语言",
+            options=[ft.dropdown.Option(lang.value) for lang in SupportedLanguage if lang != SupportedLanguage.CHINESE],
             value=SupportedLanguage.ENGLISH.value,
+            border_radius=dropdown_style["border_radius"],
+            width=dropdown_style["width"],
+            expand=True,  # Make dropdown responsive
         )
 
-        self._update_engine_dropdown()
+        # Target language (could be made configurable later)
+        self._ui_components["target_language_text"] = ft.Text(
+            f"目标语言: {SupportedLanguage.CHINESE.value}",
+            style=ft.TextThemeStyle.BODY_MEDIUM,
+        )
 
-    def _create_input_fields(self) -> None:
-        """Create input field components."""
-        default_prompt = get_prompt()
-        self.prompt_input = ft.TextField(
-            label="翻译提示",
-            value=default_prompt,
+        # Prompt input
+        self._ui_components["prompt_input"] = ft.TextField(
+            label="翻译提示词",
+            value=self.config_service.get_prompt(),
             multiline=True,
             min_lines=3,
             max_lines=3,
             width=UIStyleConfig.COMPONENT_WIDTH,
             on_change=self._on_prompt_change,
+            border_radius=UIStyleConfig.RADIUS_MEDIUM,
         )
 
-    def _create_buttons(self) -> None:
-        """Create button components."""
-        self.translate_button = ft.ElevatedButton(
-            "翻译",
+        # File selection displays
+        self._ui_components["subtitle_file_text"] = ft.Text(
+            "未选择字幕文件",
+            style=ft.TextThemeStyle.BODY_MEDIUM,
+            color=ft.Colors.ON_SURFACE,
+        )
+
+        self._ui_components["output_dir_text"] = ft.Text(
+            "未选择输出目录",
+            style=ft.TextThemeStyle.BODY_MEDIUM,
+            color=ft.Colors.ON_SURFACE,
+        )
+
+        # Action buttons
+        self._ui_components["translate_button"] = ft.ElevatedButton(
+            "开始翻译",
+            icon=ft.Icons.TRANSLATE,
             on_click=self._on_translate,
-            style=UIStyleConfig.button_style(),
+            style=UIStyleConfig.get_button_style("primary", "large"),
             width=UIStyleConfig.BUTTON_WIDTH,
         )
 
-        self.reset_button = ft.ElevatedButton(
+        self._ui_components["reset_button"] = ft.OutlinedButton(
             "重置",
+            icon=ft.Icons.REFRESH,
             on_click=self._on_reset,
-            style=UIStyleConfig.button_style(),
+            style=UIStyleConfig.get_button_style("secondary", "large"),
             width=UIStyleConfig.BUTTON_WIDTH,
         )
 
-        self.settings_button = ft.IconButton(
-            icon=ft.icons.SETTINGS,
-            on_click=self._on_open_settings,
-            tooltip="设置",
+        # Progress bar
+        self._ui_components["progress_bar"] = ft.ProgressBar(
+            width=UIStyleConfig.COMPONENT_WIDTH,
+            height=8,
+            visible=False,
         )
 
-    def _create_progress_bar(self) -> None:
-        """Create progress bar component."""
-        self.progress_bar = ft.ProgressBar(
-            width=UIStyleConfig.COMPONENT_WIDTH, height=10, visible=False
+        self._ui_components["progress_text"] = ft.Text(
+            "",
+            style=ft.TextThemeStyle.BODY_SMALL,
+            visible=False,
         )
-
-    def _create_text_displays(self) -> None:
-        """Create text display components."""
-        self.subtitle_text = ft.Text(size=14)
-        self.output_text = ft.Text(size=14)
 
     def _setup_file_pickers(self) -> None:
         """Setup file picker components."""
-        self.subtitle_picker = ft.FilePicker(on_result=self._on_subtitle_result)
-        self.output_picker = ft.FilePicker(on_result=self._on_output_result)
+        # Subtitle file picker
+        self.subtitle_picker = ft.FilePicker(on_result=self._on_subtitle_file_selected)
 
-        self.page.overlay.extend([self.subtitle_picker, self.output_picker])
+        # Output directory picker
+        self.output_picker = ft.FilePicker(on_result=self._on_output_directory_selected)
 
-        self.subtitle_button = ft.ElevatedButton(
+        # File selection buttons
+        self._ui_components["select_subtitle_button"] = ft.ElevatedButton(
             "选择字幕文件",
-            icon=ft.icons.UPLOAD_FILE,
-            on_click=lambda _: self.subtitle_picker.pick_files(
-                allowed_extensions=["srt", "ass"], allow_multiple=False
-            ),
-            style=UIStyleConfig.button_style(),
+            icon=ft.Icons.UPLOAD_FILE,
+            on_click=self._on_select_subtitle_file,
+            style=UIStyleConfig.get_button_style(),
         )
 
-        self.output_button = ft.ElevatedButton(
+        self._ui_components["select_output_button"] = ft.ElevatedButton(
             "选择输出目录",
-            icon=ft.icons.FOLDER,
-            on_click=lambda _: self.output_picker.get_directory_path(),
-            style=UIStyleConfig.button_style(),
+            icon=ft.Icons.FOLDER,
+            on_click=self._on_select_output_dir,
+            style=UIStyleConfig.get_button_style(),
         )
+
+    def _add_file_pickers_to_overlay(self) -> None:
+        """Add file pickers to page overlay after UI is built."""
+        self.page.overlay.extend([self.subtitle_picker, self.output_picker])
+        self.page.update()
 
     def _build_main_layout(self) -> None:
-        """Build the main application layout."""
-        main_content = ft.Container(
+        """Build the main application layout with proper spacing."""
+        # Header section
+        header_section = ft.Container(
+            content=ft.Row(
+                [
+                    self._ui_components["title"],
+                    self._ui_components["settings_button"],
+                ],
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            **UIStyleConfig.get_container_style("panel", "medium"),
+        )
+
+        # Configuration section - more compact horizontal layout for dropdowns
+        config_section = ft.Container(
             content=ft.Column(
                 [
-                    ft.Text("字幕翻译软件", style=ft.TextThemeStyle.HEADLINE_LARGE),
+                    ft.Text("翻译配置", style=ft.TextThemeStyle.HEADLINE_SMALL),
                     ft.Row(
-                        [self.engine_dropdown, self.settings_button],
-                        alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                    ),
-                    self.language_dropdown,
-                    self.prompt_input,
-                    ft.Column(
                         [
-                            ft.Row([self.subtitle_button, self.subtitle_text]),
-                            ft.Row([self.output_button, self.output_text]),
-                            ft.Row(
-                                [self.translate_button, self.reset_button],
-                                alignment=ft.MainAxisAlignment.CENTER,
-                            ),
-                            self.progress_bar,
+                            self._ui_components["engine_dropdown"],
+                            self._ui_components["language_dropdown"],
                         ],
-                        spacing=UIStyleConfig.SPACING_SMALL,
+                        spacing=UIStyleConfig.get_spacing("medium"),
+                    ),
+                    self._ui_components["target_language_text"],
+                    self._ui_components["prompt_input"],
+                ],
+                spacing=UIStyleConfig.get_spacing("medium"),  # Comfortable spacing
+            ),
+            padding=UIStyleConfig.get_padding("medium"),  # Comfortable padding
+            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+            border_radius=UIStyleConfig.RADIUS_MEDIUM,
+        )
+
+        # File selection section - more compact
+        file_section = ft.Container(
+            content=ft.Column(
+                [
+                    ft.Text("文件选择", style=ft.TextThemeStyle.HEADLINE_SMALL),
+                    ft.Row(
+                        [
+                            self._ui_components["select_subtitle_button"],
+                            self._ui_components["subtitle_file_text"],
+                        ],
+                        spacing=UIStyleConfig.get_spacing("medium"),
+                    ),
+                    ft.Row(
+                        [
+                            self._ui_components["select_output_button"],
+                            self._ui_components["output_dir_text"],
+                        ],
+                        spacing=UIStyleConfig.get_spacing("medium"),
                     ),
                 ],
-                spacing=UIStyleConfig.SPACING_MEDIUM,
+                spacing=UIStyleConfig.get_spacing("medium"),  # Comfortable spacing
             ),
-            **UIStyleConfig.container_style(),
+            padding=UIStyleConfig.get_padding("medium"),  # Comfortable padding
+            bgcolor=ft.Colors.SURFACE_CONTAINER_HIGHEST,
+            border_radius=UIStyleConfig.RADIUS_MEDIUM,
+        )
+
+        # Action section - more compact
+        action_section = ft.Container(
+            content=ft.Column(
+                [
+                    ft.Row(
+                        [
+                            self._ui_components["translate_button"],
+                            self._ui_components["reset_button"],
+                        ],
+                        alignment=ft.MainAxisAlignment.CENTER,
+                        spacing=UIStyleConfig.get_spacing("medium"),
+                    ),
+                    self._ui_components["progress_bar"],
+                    self._ui_components["progress_text"],
+                ],
+                spacing=UIStyleConfig.get_spacing("medium"),
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            padding=UIStyleConfig.get_padding("medium"),
+        )
+
+        # Main layout
+        main_content = ft.Column(
+            [
+                header_section,
+                config_section,
+                file_section,
+                action_section,
+            ],
+            spacing=UIStyleConfig.get_spacing("medium"),  # Comfortable spacing
+            scroll=ft.ScrollMode.AUTO,
         )
 
         self.page.add(main_content)
 
-    def _update_engine_dropdown(self) -> None:
-        """Update engine dropdown options based on available API keys."""
-        engines = EngineManager.get_available_engines()
-        self.engine_dropdown.options = [
-            ft.dropdown.Option(engine) for engine in engines
-        ]
+    def _on_select_subtitle_file(self, e: ft.ControlEvent) -> None:
+        """Handle subtitle file selection button click."""
+        try:
+            self.subtitle_picker.pick_files(
+                allowed_extensions=["srt", "ass"],
+                allow_multiple=False,
+                dialog_title="选择字幕文件",
+            )
+        except Exception as ex:
+            self.logger.error(f"Failed to open file picker: {ex}")
+            self.notification_service.show_error(f"打开文件选择器失败: {str(ex)}")
 
-        default_engine = EngineManager.get_default_engine()
+    def _on_select_output_dir(self, e: ft.ControlEvent) -> None:
+        """Handle output directory selection button click."""
+        try:
+            self.output_picker.get_directory_path(
+                dialog_title="选择输出目录",
+            )
+        except Exception as ex:
+            self.logger.error(f"Failed to open directory picker: {ex}")
+            self.notification_service.show_error(f"打开目录选择器失败: {str(ex)}")
+
+    def _needs_initial_setup(self) -> bool:
+        """Check if initial API key setup is required."""
+        available_engines = self.translation_service.get_available_engines()
+        return len(available_engines) == 0
+
+    def _refresh_engine_dropdown(self) -> None:
+        """Refresh engine dropdown options based on available engines."""
+        available_engines = self.translation_service.get_available_engines()
+        dropdown = self._ui_components["engine_dropdown"]
+
+        dropdown.options = [ft.dropdown.Option(engine_name) for engine_name in available_engines]
+
+        # Set default selection
+        default_engine = self.translation_service.get_default_engine()
         if default_engine:
-            self.engine_dropdown.value = default_engine
+            dropdown.value = default_engine
 
         self.page.update()
 
-    def _on_engine_change(self, e) -> None:
+    def _on_engine_change(self, e: ft.ControlEvent) -> None:
         """Handle engine selection change."""
         selected_engine = e.control.value
-        if selected_engine:
-            engine_key = selected_engine.lower().replace(" ", "").replace("google", "")
-            api_key = get_api_key(engine_key)
-            if not api_key:
-                self.notification_manager.show_error(
-                    f"请先设置 {selected_engine} 的 API Key",
-                    action_text="去设置",
-                    on_action=lambda _: self._show_settings_page(),
-                )
-
-    def _on_prompt_change(self, e) -> None:
-        """Handle prompt input change."""
-        if not self.prompt_input.value:
-            self.prompt_input.value = get_prompt()
-            self.page.update()
-
-    def _on_subtitle_result(self, e: ft.FilePickerResultEvent) -> None:
-        """Handle subtitle file selection result."""
-        if e.files:
-            relative_paths = []
-            for file in e.files:
-                relative_paths.append(PathUtils.to_relative_path(file.path))
-            self.subtitle_text.value = ", ".join(relative_paths)
-            self.output_text.value = PathUtils.to_relative_path(
-                str(pathlib.Path(e.files[0].path).parent)
+        if selected_engine and not self.translation_service.is_engine_available(selected_engine):
+            self.notification_service.show_error(
+                f"翻译引擎 {selected_engine} 未正确配置",
+                action_text="去设置",
+                on_action=self._show_settings_page,
             )
+
+    def _on_prompt_change(self, e: ft.ControlEvent) -> None:
+        """Handle prompt input change."""
+        prompt = e.control.value
+        if prompt and prompt.strip():
+            try:
+                self.config_service.set_prompt(prompt.strip())
+            except Exception as ex:
+                self.logger.warning(f"Failed to save prompt: {ex}")
+
+    def _on_subtitle_file_selected(self, e: ft.FilePickerResultEvent) -> None:
+        """Handle subtitle file selection."""
+        if e.files and len(e.files) > 0:
+            file_path = pathlib.Path(e.files[0].path)
+            self._selected_subtitle_file = file_path
+
+            # Update display
+            display_path = PathUtils.to_relative_path(file_path)
+            self._ui_components["subtitle_file_text"].value = display_path
+            self._ui_components["subtitle_file_text"].color = ft.Colors.ON_SURFACE
+
+            # Auto-select output directory to same location
+            if not self._selected_output_dir:
+                self._selected_output_dir = file_path.parent
+                output_display = PathUtils.to_relative_path(file_path.parent)
+                self._ui_components["output_dir_text"].value = output_display
+                self._ui_components["output_dir_text"].color = ft.Colors.ON_SURFACE
         else:
-            self.subtitle_text.value = "未选择文件"
+            self._selected_subtitle_file = None
+            self._ui_components["subtitle_file_text"].value = "未选择字幕文件"
+            self._ui_components["subtitle_file_text"].color = ft.Colors.ON_SURFACE
+
         self.page.update()
 
-    def _on_output_result(self, e: ft.FilePickerResultEvent) -> None:
-        """Handle output directory selection result."""
+    def _on_output_directory_selected(self, e: ft.FilePickerResultEvent) -> None:
+        """Handle output directory selection."""
         if e.path:
-            self.output_text.value = PathUtils.to_relative_path(e.path)
+            dir_path = pathlib.Path(e.path)
+            self._selected_output_dir = dir_path
+
+            # Update display
+            display_path = PathUtils.to_relative_path(dir_path)
+            self._ui_components["output_dir_text"].value = display_path
+            self._ui_components["output_dir_text"].color = ft.Colors.ON_SURFACE
         else:
-            self.output_text.value = "未选择目录"
+            self._selected_output_dir = None
+            self._ui_components["output_dir_text"].value = "未选择输出目录"
+            self._ui_components["output_dir_text"].color = ft.Colors.ON_SURFACE
+
         self.page.update()
 
-    def _on_translate(self, e) -> None:
-        """Handle translation request."""
+    def _on_translate(self, e: ft.ControlEvent) -> None:
+        """Handle translation request with comprehensive error handling."""
         try:
+            # Create translation request
             request = self._create_translation_request()
-            errors = self.validation_service.validate_translation_request(request)
 
-            if errors:
-                self.notification_manager.show_error(errors[0])
-                return
-
-            self._execute_translation(request)
+            # Start translation with progress tracking
+            self._start_translation(request)
 
         except Exception as ex:
-            self.notification_manager.show_error(f"翻译失败: {str(ex)}")
+            self.logger.error(f"Translation failed: {ex}")
+            self.notification_service.show_error(f"翻译失败: {str(ex)}")
 
     def _create_translation_request(self) -> TranslationRequest:
-        """Create translation request from UI inputs."""
+        """Create translation request from current UI state."""
+        # Get selected engine
+        engine_name = self._ui_components["engine_dropdown"].value
+        if not engine_name:
+            raise ValueError("请选择翻译引擎")
+
+        # Map engine name to enum
+        engine_enum = None
+        for engine in TranslationEngine:
+            if engine.value == engine_name:
+                engine_enum = engine
+                break
+
+        if not engine_enum:
+            raise ValueError(f"不支持的翻译引擎: {engine_name}")
+
+        # Get source language
+        source_lang_name = self._ui_components["language_dropdown"].value
+        source_lang = None
+        for lang in SupportedLanguage:
+            if lang.value == source_lang_name:
+                source_lang = lang
+                break
+
+        if not source_lang:
+            raise ValueError(f"不支持的源语言: {source_lang_name}")
+
+        # Validate file selections
+        if not self._selected_subtitle_file:
+            raise ValueError("请选择字幕文件")
+
+        if not self._selected_output_dir:
+            raise ValueError("请选择输出目录")
+
+        # Get prompt
+        prompt = self._ui_components["prompt_input"].value
+
         return TranslationRequest(
-            engine=self.engine_dropdown.value or "",
-            subtitle_file=self.subtitle_text.value or "",
-            output_directory=self.output_text.value or "",
-            source_language=self.language_dropdown.value or "",
-            prompt=self.prompt_input.value,
+            engine=engine_enum,
+            subtitle_file=self._selected_subtitle_file,
+            output_directory=self._selected_output_dir,
+            source_language=source_lang,
+            target_language=SupportedLanguage.CHINESE,
+            prompt=prompt if prompt and prompt.strip() else None,
         )
 
-    def _execute_translation(self, request: TranslationRequest) -> None:
-        """Execute the translation process."""
+    def _start_translation(self, request: TranslationRequest) -> None:
+        """Start translation process with UI updates."""
         # Disable UI during translation
         self._set_ui_enabled(False)
-        self.progress_bar.visible = True
-        self.page.update()
+        self._show_progress(True)
 
         try:
-            # Save prompt if provided
-            if request.prompt:
-                set_prompt(request.prompt)
-
-            # Execute translation
-            self.translation_service.translate(
-                request, progress_callback=self._update_progress
+            # Execute translation with progress callback
+            output_path = self.translation_service.translate(
+                request,
+                progress_callback=self._update_progress,
             )
 
-            self.notification_manager.show_success("翻译完成")
+            # Show success message
+            self.notification_service.show_success(f"翻译完成! 输出文件: {PathUtils.to_relative_path(output_path)}")
+
+        except Exception as ex:
+            # Show error message
+            self.notification_service.show_error(f"翻译失败: {str(ex)}")
+            raise
 
         finally:
             # Re-enable UI
             self._set_ui_enabled(True)
-            self.progress_bar.value = 0
-            self.progress_bar.visible = False
-            self.page.update()
+            self._show_progress(False)
 
-    def _update_progress(self, current: int, total: int) -> None:
-        """Update translation progress."""
-        progress = current / total if total > 0 else 0
-        self.progress_bar.value = progress
+    def _update_progress(self, progress: TranslationProgress) -> None:
+        """Update progress display."""
+        progress_bar = self._ui_components["progress_bar"]
+        progress_text = self._ui_components["progress_text"]
+
+        # Update progress bar
+        progress_bar.value = progress.percentage / 100.0
+
+        # Update progress text
+        status_msg = progress.status_message or f"处理中 {progress.current_chunk}/{progress.total_chunks}"
+        progress_text.value = status_msg
+
+        self.page.update()
+
+    def _show_progress(self, show: bool) -> None:
+        """Show or hide progress indicators."""
+        self._ui_components["progress_bar"].visible = show
+        self._ui_components["progress_text"].visible = show
+
+        if not show:
+            self._ui_components["progress_bar"].value = 0
+            self._ui_components["progress_text"].value = ""
+
         self.page.update()
 
     def _set_ui_enabled(self, enabled: bool) -> None:
         """Enable or disable UI components during translation."""
-        self.settings_button.disabled = not enabled
-        self.reset_button.disabled = not enabled
-        self.translate_button.disabled = not enabled
+        components_to_toggle = [
+            "engine_dropdown",
+            "language_dropdown",
+            "prompt_input",
+            "select_subtitle_button",
+            "select_output_button",
+            "translate_button",
+            "reset_button",
+            "settings_button",
+        ]
 
-    def _on_reset(self, e) -> None:
-        """Handle reset button click."""
-        self.subtitle_text.value = ""
-        self.output_text.value = ""
-        self.engine_dropdown.value = None
-        self.language_dropdown.value = SupportedLanguage.ENGLISH.value
+        for component_name in components_to_toggle:
+            component = self._ui_components.get(component_name)
+            if component and hasattr(component, "disabled"):
+                component.disabled = not enabled
+
         self.page.update()
 
-    def _on_open_settings(self, e) -> None:
+    def _on_reset(self, e: ft.ControlEvent) -> None:
+        """Handle reset button click."""
+        # Clear file selections
+        self._selected_subtitle_file = None
+        self._selected_output_dir = None
+
+        # Reset UI components
+        self._ui_components["subtitle_file_text"].value = "未选择字幕文件"
+        self._ui_components["subtitle_file_text"].color = ft.Colors.ON_SURFACE
+
+        self._ui_components["output_dir_text"].value = "未选择输出目录"
+        self._ui_components["output_dir_text"].color = ft.Colors.ON_SURFACE
+
+        self._ui_components["engine_dropdown"].value = None
+        self._ui_components["language_dropdown"].value = SupportedLanguage.ENGLISH.value
+
+        # Reset prompt to default
+        self._ui_components["prompt_input"].value = self.config_service.get_prompt()
+
+        self.page.update()
+
+    def _on_open_settings(self, e: ft.ControlEvent) -> None:
         """Handle settings button click."""
         self._show_settings_page()
 
-    def _show_settings_page(self, disable_back: bool = False) -> None:
-        """Show the settings page."""
-        settings_page = SettingsPage(self.page, self.config, disable_back)
-        settings_page.show(on_return=self._on_settings_return)
+    def _show_settings_page(self) -> None:
+        """Show the settings page with proper configuration options."""
+        settings_page = SettingsPage(
+            page=self.page,
+            config_service=self.config_service,
+            notification_service=self.notification_service,
+            on_return=self._on_return_from_settings,
+            disable_back=self._needs_initial_setup(),
+        )
+        settings_page.show()
 
-    def _on_settings_return(self) -> None:
+    def _on_return_from_settings(self) -> None:
         """Handle return from settings page."""
-        self.config = load_config()  # Reload config
-        self._update_engine_dropdown()
+        # Refresh engine availability after potential configuration changes
+        self.translation_service.refresh_engine_availability()
+        self._refresh_engine_dropdown()
 
-
-class SettingsPage:
-    """Settings page component."""
-
-    def __init__(self, page: ft.Page, config: dict, disable_back: bool = False):
-        self.page = page
-        self.config = config
-        self.disable_back = disable_back
-        self.notification_manager = NotificationManager(page)
-
-    def show(self, on_return: Optional[Callable] = None) -> None:
-        """Display the settings page."""
-        self.on_return = on_return
+        # Recreate the main UI
         self.page.clean()
-        self.page.add(self._create_settings_content())
+        # Clear overlay when cleaning page to prevent duplicate file pickers
+        self.page.overlay.clear()
+        self._initialize_ui()
 
-    def _create_settings_content(self) -> ft.Container:
-        """Create settings page content."""
-        # API Key fields
-        self.openai_key = ft.TextField(
-            label="OpenAI API Key",
-            value=self.config["openai_key"],
-            disabled=True,  # Currently disabled
-            width=400,
-        )
-        self.claude_key = ft.TextField(
-            label="Claude API Key",
-            value=self.config["claude_key"],
-            disabled=True,  # Currently disabled
-            width=400,
-        )
-        self.gemini_key = ft.TextField(
-            label="Google Gemini API Key",
-            value=self.config["gemini_key"],
-            width=400,
+
+def main(page: ft.Page) -> None:
+    """Main application entry point with proper error handling."""
+    try:
+        # Setup basic logging
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
         )
 
-        # Buttons
-        save_button = ft.ElevatedButton(
-            "保存设置",
-            on_click=self._save_settings,
-            style=UIStyleConfig.button_style(),
+        # Create and run application
+        SubtitleTranslatorApp(page)
+
+    except Exception as e:
+        # Fallback error handling
+        logging.error(f"Application failed to start: {e}")
+        page.snack_bar = ft.SnackBar(
+            content=ft.Text(f"应用程序启动失败: {str(e)}"),
+            bgcolor=ft.Colors.ERROR,
         )
-
-        # Build column
-        col = [
-            ft.Text("API 设置", style=ft.TextThemeStyle.HEADLINE_MEDIUM),
-            self.openai_key,
-            self.claude_key,
-            self.gemini_key,
-            save_button,
-        ]
-
-        # Add back button if not disabled
-        if not self.disable_back:
-            return_button = ft.IconButton(
-                icon=ft.icons.ARROW_BACK,
-                tooltip="返回主页",
-                on_click=self._return_to_main,
-            )
-            col.insert(0, ft.Row([return_button], alignment=ft.MainAxisAlignment.START))
-
-        return ft.Container(
-            content=ft.Column(col, spacing=UIStyleConfig.SPACING_SMALL),
-            **UIStyleConfig.container_style(),
-        )
-
-    def _save_settings(self, e) -> None:
-        """Save settings and update configuration."""
-        set_api_key("openai", self.openai_key.value or "")
-        set_api_key("claude", self.claude_key.value or "")
-        set_api_key("gemini", self.gemini_key.value or "")
-
-        if not self.disable_back:
-            self.notification_manager.show_success("设置已保存")
-            if self.on_return:
-                self.on_return()
-        else:
-            self.notification_manager.show_success("重启软件以应用设置")
-
-    def _return_to_main(self, e) -> None:
-        """Return to main page."""
-        self.page.clean()
-        SubtitleTranslatorApp(self.page)
+        page.snack_bar.open = True
+        page.update()
 
 
-def main(page: ft.Page):
-    """Main application entry point."""
-    SubtitleTranslatorApp(page)
-
-
-ft.app(target=main)
+if __name__ == "__main__":
+    ft.app(target=main)

@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(ruff format:*)",
+      "Bash(rg:*)",
+      "Bash(uv run:*)",
+      "Bash(pdm run:*)",
+      "Bash(pdm list:*)"
+    ],
+    "deny": []
+  }
+}
