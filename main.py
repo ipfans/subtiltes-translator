@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import pathlib
 from typing import final
 
@@ -22,6 +23,8 @@ from src.ui.components.notification import FletNotificationService
 from src.ui.pages.settings import SettingsPage
 from src.ui.styles import UIStyleConfig
 from src.utils.paths import PathUtils
+
+logger = logging.getLogger(__name__)
 
 
 @final
@@ -319,6 +322,7 @@ class SubtitleTranslatorApp:
                 allowed_extensions=["srt", "ass"],
                 allow_multiple=False,
                 dialog_title="选择字幕文件",
+                initial_directory=os.path.expanduser("~"),  # Default to home directory
             )
         except Exception as ex:
             self.logger.error(f"Failed to open file picker: {ex}")
@@ -601,7 +605,6 @@ def main(page: ft.Page) -> None:
             level=logging.INFO,
             format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
         )
-
         # Create and run application
         SubtitleTranslatorApp(page)
 
