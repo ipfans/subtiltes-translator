@@ -140,6 +140,7 @@ class OpenAITranslationEngine(BaseTranslationEngine):
                 request.source_language.value,
                 request.target_language.value,
                 request.prompt or self.config_service.get_prompt(),
+                request.story_context,
             )
 
             # Call OpenAI API
@@ -260,23 +261,32 @@ class OpenAITranslationEngine(BaseTranslationEngine):
         source_lang: str,
         target_lang: str,
         base_prompt: str,
+        story_context: str | None = None,
     ) -> list[dict[str, str]]:
         """Build messages for OpenAI chat completion."""
-        system_prompt = (
+        system_prompt_parts = [
             f"你是一个专业的字幕翻译专家。请将以下{source_lang}字幕翻译成{target_lang}。\n\n"
-            f"要求：\n"
-            f"1. 保持SRT字幕格式不变（序号、时间轴、空行）\n"
-            f"2. 只翻译文本内容，不要修改时间轴\n"
-            f"3. 翻译要自然流畅，符合{target_lang}表达习惯\n"
-            f"4. 保持原文的语气和情感\n"
-            f"5. 如果遇到专有名词或人名，保持一致性\n\n"
-            f"额外指导：{base_prompt}"
-        )
+            f"严格要求：\n"
+            f"1. 保持SRT字幕格式完全不变（序号、时间轴、空行）\n"
+            f"2. 逐一翻译每个字幕条目，不要合并或分拆\n"
+            f"3. 翻译后的条目数量必须与原文完全一致\n"
+            f"4. 只翻译文本内容，序号和时间轴保持原样\n"
+            f"5. 翻译要自然流畅，符合{target_lang}表达习惯\n"
+            f"6. 保持原文的语气和情感\n"
+            f"7. 如果遇到专有名词或人名，保持一致性\n\n"
+        ]
+
+        if story_context:
+            system_prompt_parts.append(f"故事背景信息：\n{story_context}\n\n")
+            system_prompt_parts.append("请在翻译时参考上述故事背景信息，确保翻译的一致性和准确性。\n\n")
+
+        system_prompt_parts.append(f"额外指导：{base_prompt}")
+        system_prompt = "".join(system_prompt_parts)
 
         user_prompt = (
-            f"请翻译以下SRT格式的{source_lang}字幕到{target_lang}，保持格式完全一致：\n\n"
+            f"请翻译以下SRT格式的{source_lang}字幕到{target_lang}，严格保持格式和数量一致：\n\n"
             f"{srt_content}\n\n"
-            f"请确保输出是有效的SRT格式，直接给出翻译结果，不要添加任何解释。"
+            f"要求：确保输出是有效的SRT格式，条目数量与输入完全一致，直接给出翻译结果，不要添加任何解释。"
         )
 
         return [
@@ -350,42 +360,16 @@ class OpenAITranslationEngine(BaseTranslationEngine):
         content: str,
         original_entries: list[SubtitleEntry],
     ) -> list[SubtitleEntry]:
-        """Parse translated SRT content and map back to original entry types."""
+        """Parse translated SRT content and return simple SRT entries for base class processing."""
         try:
             translated_srt_entries = list(srt.parse(content))
             if not translated_srt_entries:
                 raise ParseError("解析后的字幕条目为空")
 
-            # If no original entries provided (cache case), return SRT entries
-            if not original_entries:
-                return [SRTSubtitleEntry(entry) for entry in translated_srt_entries]
-
-            if len(translated_srt_entries) != len(original_entries):
-                self.logger.warning(
-                    f"Translation count mismatch: {len(translated_srt_entries)} vs {len(original_entries)}"
-                )
-
+            # Return simple SRT entries - let base class handle timeline preservation
             result_entries: list[SubtitleEntry] = []
-
-            for i, original_entry in enumerate(original_entries):
-                if i < len(translated_srt_entries):
-                    translated_srt = translated_srt_entries[i]
-                    translated_text = translated_srt.content
-
-                    if isinstance(original_entry, ASSSubtitleEntry):
-                        # Create new ASS entry with translated text
-                        new_ass_entry = ASSSubtitleEntry(
-                            original_entry.original_dialogue,
-                            original_entry.index,
-                        )
-                        new_ass_entry.apply_translated_text(translated_text)
-                        result_entries.append(new_ass_entry)
-                    else:
-                        # Use SRT entry for SRT or generic entries
-                        result_entries.append(SRTSubtitleEntry(translated_srt))
-                else:
-                    # If we have fewer translations than originals, keep original
-                    result_entries.append(original_entry)
+            for srt_entry in translated_srt_entries:
+                result_entries.append(SRTSubtitleEntry(srt_entry))
 
             return result_entries
 

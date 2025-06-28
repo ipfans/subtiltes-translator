@@ -22,7 +22,7 @@ class ValidationService:
             errors.append("请先选择翻译引擎")
 
         # Validate subtitle file
-        if not self._validate_subtitle_file(request.subtitle_file):
+        if not self._validate_subtitle_file(request.input_file):
             errors.append("请选择有效的字幕文件")
 
         # Validate output directory

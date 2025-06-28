@@ -116,6 +116,7 @@ class GeminiTranslationEngine(BaseTranslationEngine):
                     prompt,
                     request.source_language.value,
                     request.target_language.value,
+                    request.story_context,
                 )
 
                 contents = [full_prompt, uploaded_file]
@@ -209,9 +210,24 @@ class GeminiTranslationEngine(BaseTranslationEngine):
         base_prompt: str,
         source_lang: str,
         target_lang: str,
+        story_context: str | None = None,
     ) -> str:
-        """Build complete translation prompt."""
-        return f"{base_prompt}\n\n请将以下{source_lang}字幕翻译成{target_lang}，保持原有的 SRT 格式和时间轴不变："
+        """Build complete translation prompt with optional story context."""
+        prompt_parts = [base_prompt]
+
+        if story_context:
+            prompt_parts.append(f"\n故事背景信息:\n{story_context}")
+
+        prompt_parts.append(f"\n\n请将以下{source_lang}字幕翻译成{target_lang}，严格按照以下要求：")
+        prompt_parts.append("\n1. 保持原有的 SRT 格式和时间轴完全不变")
+        prompt_parts.append("\n2. 逐一翻译每个字幕条目，不要合并或分拆")
+        prompt_parts.append("\n3. 翻译后的条目数量必须与原文完全一致")
+        prompt_parts.append("\n4. 只翻译文本内容，序号和时间轴保持原样")
+
+        if story_context:
+            prompt_parts.append("\n5. 在翻译时请参考上述故事背景信息，确保翻译的一致性和准确性。")
+
+        return "".join(prompt_parts)
 
     def _write_temp_file(self, content: str) -> str:
         """Write content to temporary file and return path."""
@@ -284,36 +300,14 @@ class GeminiTranslationEngine(BaseTranslationEngine):
         content: str,
         original_entries: list[SubtitleEntry],
     ) -> list[SubtitleEntry]:
-        """Parse translated SRT content and map back to original entry types."""
+        """Parse translated SRT content and return simple SRT entries for base class processing."""
         try:
             translated_srt_entries = list(srt.parse(content))
 
-            if len(translated_srt_entries) != len(original_entries):
-                self.logger.warning(
-                    f"Translation count mismatch: {len(translated_srt_entries)} vs {len(original_entries)}"
-                )
-
+            # Return simple SRT entries - let base class handle timeline preservation
             result_entries: list[SubtitleEntry] = []
-
-            for i, original_entry in enumerate(original_entries):
-                if i < len(translated_srt_entries):
-                    translated_srt = translated_srt_entries[i]
-                    translated_text = translated_srt.content
-
-                    if isinstance(original_entry, ASSSubtitleEntry):
-                        # Create new ASS entry with translated text
-                        new_ass_entry = ASSSubtitleEntry(
-                            original_entry.original_dialogue,
-                            original_entry.index,
-                        )
-                        new_ass_entry.apply_translated_text(translated_text)
-                        result_entries.append(new_ass_entry)
-                    else:
-                        # Use SRT entry for SRT or generic entries
-                        result_entries.append(SRTSubtitleEntry(translated_srt))
-                else:
-                    # If we have fewer translations than originals, keep original
-                    result_entries.append(original_entry)
+            for srt_entry in translated_srt_entries:
+                result_entries.append(SRTSubtitleEntry(srt_entry))
 
             return result_entries
 

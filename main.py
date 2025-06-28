@@ -12,7 +12,6 @@ import flet as ft
 from src.core.types import (
     SupportedLanguage,
     TranslationEngine,
-    TranslationProgress,
     TranslationRequest,
 )
 from src.services.config import ConfigurationService
@@ -470,7 +469,7 @@ class SubtitleTranslatorApp:
 
         return TranslationRequest(
             engine=engine_enum,
-            subtitle_file=self._selected_subtitle_file,
+            input_file=self._selected_subtitle_file,
             output_directory=self._selected_output_dir,
             source_language=source_lang,
             target_language=SupportedLanguage.CHINESE,
@@ -503,17 +502,16 @@ class SubtitleTranslatorApp:
             self._set_ui_enabled(True)
             self._show_progress(False)
 
-    def _update_progress(self, progress: TranslationProgress) -> None:
+    def _update_progress(self, progress_value: float, status_message: str) -> None:
         """Update progress display."""
         progress_bar = self._ui_components["progress_bar"]
         progress_text = self._ui_components["progress_text"]
 
         # Update progress bar
-        progress_bar.value = progress.percentage / 100.0
+        progress_bar.value = progress_value
 
         # Update progress text
-        status_msg = progress.status_message or f"处理中 {progress.current_chunk}/{progress.total_chunks}"
-        progress_text.value = status_msg
+        progress_text.value = status_message
 
         self.page.update()
 

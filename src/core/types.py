@@ -40,16 +40,17 @@ class TranslationRequest:
     """Immutable data class for translation requests with proper validation."""
 
     engine: TranslationEngine
-    subtitle_file: pathlib.Path
+    input_file: pathlib.Path
     output_directory: pathlib.Path
     source_language: SupportedLanguage
     target_language: SupportedLanguage = SupportedLanguage.CHINESE
     prompt: str | None = None
+    story_context: str | None = None
 
     def __post_init__(self) -> None:
         """Validate the translation request after initialization."""
-        if not self.subtitle_file.exists():
-            raise ValueError(f"字幕文件不存在: {self.subtitle_file}")
+        if not self.input_file.exists():
+            raise ValueError(f"字幕文件不存在: {self.input_file}")
 
         if not self.output_directory.exists():
             raise ValueError(f"输出目录不存在: {self.output_directory}")
@@ -94,7 +95,7 @@ class ConfigDict(TypedDict):
 class ProgressCallback(Protocol):
     """Protocol for progress callback functions."""
 
-    def __call__(self, progress: TranslationProgress) -> None:
+    def __call__(self, progress: float, message: str) -> None:
         """Called to report translation progress."""
         ...
 

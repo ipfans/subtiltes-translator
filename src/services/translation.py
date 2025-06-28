@@ -18,6 +18,7 @@ from ..core.protocols import (
     TranslationEngine,
     ValidationService,
 )
+from .context_analyzer import ContextAnalyzer
 from ..core.types import ProgressCallback, TranslationRequest
 from ..engines.gemini import GeminiTranslationEngine
 from ..engines.openai import OpenAITranslationEngine
@@ -41,6 +42,9 @@ class TranslationServiceCoordinator:
         self.notification_service = notification_service
         self.validation_service = validation_service
         self.logger = logger or logging.getLogger(self.__class__.__name__)
+
+        # Initialize context analyzer
+        self.context_analyzer = ContextAnalyzer(file_service, logger)
 
         # Registry of available engines
         self._engines: dict[str, TranslationEngine] = {}
@@ -93,11 +97,29 @@ class TranslationServiceCoordinator:
                 error_message = "; ".join(validation_errors)
                 raise ValidationError(f"翻译请求验证失败: {error_message}")
 
+            # Analyze subtitle content for story context
+            if progress_callback:
+                progress_callback(0.05, "分析字幕内容，提取故事背景...")
+
+            story_context = ""
+            try:
+                story_context = self.context_analyzer.analyze_subtitle_file(request.input_file)
+                self.logger.info(f"Generated story context: {len(story_context)} characters")
+            except Exception as e:
+                self.logger.warning(f"Failed to analyze story context: {e}")
+                # Continue without context if analysis fails
+
             # Get and validate engine
             engine = self.get_engine(request.engine.value)
 
+            # Create enhanced request with story context
+            enhanced_request = self._enhance_request_with_context(request, story_context)
+
             # Execute translation
-            output_path = engine.translate_subtitle_file(request, progress_callback)
+            if progress_callback:
+                progress_callback(0.1, "开始翻译...")
+
+            output_path = engine.translate_subtitle_file(enhanced_request, progress_callback)
 
             self.logger.info(f"Translation completed successfully: {output_path}")
             return output_path
@@ -169,3 +191,20 @@ class TranslationServiceCoordinator:
         # self.register_engine(claude_engine)
 
         self.logger.info(f"Initialized {len(self._engines)} translation engines")
+
+    def _enhance_request_with_context(
+        self,
+        request: TranslationRequest,
+        story_context: str,
+    ) -> TranslationRequest:
+        """Enhance translation request with story context information."""
+        if not story_context:
+            return request
+
+        # Create a new request with story context
+        from dataclasses import replace
+
+        enhanced_request = replace(request, story_context=story_context)
+
+        self.logger.debug(f"Enhanced request with story context: {len(story_context)} characters")
+        return enhanced_request

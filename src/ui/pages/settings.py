@@ -123,7 +123,6 @@ class SettingsPage:
             **UIStyleConfig.get_text_field_style(),
         )
 
-
         # Action buttons
         self._ui_components["save_button"] = ft.ElevatedButton(
             "保存设置",
@@ -260,7 +259,6 @@ class SettingsPage:
             # Save other API keys
             self.config_service.set_api_key("gemini", gemini_key.strip())
             self.config_service.set_api_key("claude", claude_key.strip())
-
 
             # Show success message
             self.notification_service.show_success("设置已保存")

@@ -13,10 +13,10 @@ class UIStyleConfig:
 
     # Layout dimensions
     COMPONENT_WIDTH = 580  # Comfortable width
-    DROPDOWN_WIDTH = 280   # Comfortable dropdown width
-    BUTTON_WIDTH = 140     # Comfortable button width
-    WINDOW_HEIGHT = 600    # Comfortable window height
-    MIN_WINDOW_WIDTH = 500 # Minimum responsive width
+    DROPDOWN_WIDTH = 280  # Comfortable dropdown width
+    BUTTON_WIDTH = 140  # Comfortable button width
+    WINDOW_HEIGHT = 600  # Comfortable window height
+    MIN_WINDOW_WIDTH = 500  # Minimum responsive width
 
     # Spacing and padding (comfortable but not excessive)
     SPACING_SMALL = 10
@@ -97,7 +97,7 @@ class UIStyleConfig:
             # Make dropdown responsive - use 40% of page width but not less than 200px
             responsive_width = max(200, int(page_width * 0.4))
             width = min(width, responsive_width)
-        
+
         return {
             "border_radius": cls.RADIUS_MEDIUM,
             "width": width,
